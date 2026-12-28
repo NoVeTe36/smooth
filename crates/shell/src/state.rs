@@ -8,6 +8,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::running::Running;
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -160,6 +161,10 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// Close these windows as their own buttons would.
+    CloseWindows(Vec<isize>),
+    /// End a line of the running apps: its processes and its id.
+    EndRunning(Vec<u32>, String),
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -349,6 +354,8 @@ pub struct State {
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
+    /// The apps that are open, for the panel that ends them.
+    pub running: Vec<Running>,
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
@@ -440,6 +447,7 @@ impl State {
             names: Default::default(),
             active: 0,
             attention: Default::default(),
+            running: vec![],
             agents: None,
             tasks: vec![],
             order: vec![],

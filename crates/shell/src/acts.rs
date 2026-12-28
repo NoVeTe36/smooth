@@ -117,6 +117,16 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::CloseWindows(all) => {
+                for h in all {
+                    wins::close(h);
+                }
+                self.after(Tick::Windows, 200);
+            }
+            Act::EndRunning(own, id) => {
+                let others = self.st.running.iter().flat_map(|r| &r.pids).copied().filter(|p| !own.contains(p)).chain([std::process::id()]).collect();
+                jobs::end(&self.link, id, own, others);
+            }
             Act::Window(h) => {
                 self.close(false);
                 wins::activate(h);

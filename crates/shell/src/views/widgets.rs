@@ -5,6 +5,7 @@ use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use smooth_core::running::Running;
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -31,6 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Running => (380.0, (PAD * 2.0 + 34.0 + if st.running.is_empty() { 110.0 } else { running_height(st) }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -131,6 +133,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Running => running(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -523,9 +526,76 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
 }
 
+const SECTION: f32 = 28.0;
+const APP: f32 = 46.0;
+/// The apps with a window, and those that are only in the notification area.
+fn running_parts(st: &State) -> [(&'static str, Vec<&Running>); 2] {
+    let (open, tray) = st.running.iter().partition(|r| !r.windows.is_empty());
+    [(tr("Open apps"), open), (tr("In the tray"), tray)]
+}
+fn running_height(st: &State) -> f32 {
+    running_parts(st).iter().filter(|p| !p.1.is_empty()).map(|p| SECTION + p.1.len() as f32 * APP).sum()
+}
+fn running(ui: &mut Ui, mut a: Rect) {
+    let n = ui.st.running.iter().filter(|r| !r.gone).count();
+    title(ui, &mut a, tr("Running apps"), &n.to_string());
+    a.cut_top(4.0);
+    if ui.st.running.is_empty() {
+        ui.empty(a, g::APPS, tr("No apps are open"), tr("What you start shows up here"));
+        return;
+    }
+    ui.out.body = Some((a, running_height(ui.st)));
+}
+fn running_app(ui: &mut Ui, r: Rect, app: &Running) {
+    let (st, c) = (ui.st, ui.c);
+    let name = st.app_name(&app.id);
+    ui.card(r);
+    // Its front window, unless there is nothing to go to.
+    if let Some(h) = app.windows.first().filter(|_| !app.gone) {
+        ui.spot(r, &name, 16.0, Act::Window(*h));
+    }
+    let mut q = r.inset(12.0, 0.0);
+    ui.picture(&IconRef::App(app.id.clone()), q.cut_left(24.0).center(24.0, 24.0));
+    q.cut_left(10.0);
+    if app.gone {
+        ui.right(tr("Closed"), q.cut_right(80.0), 12.5, 400, c.faint);
+        ui.text(&name, q, 13.0, 400, c.faint);
+        return;
+    }
+    if !app.pids.is_empty() {
+        let b = q.cut_right(64.0).center(64.0, 28.0);
+        ui.p.fill(b, 14.0, c.bad.alpha(0.16));
+        ui.center(tr("End"), b, 13.0, 600, c.bad);
+        ui.spot(b, &format!("{} {name}", tr("End")), 14.0, Act::EndRunning(app.pids.clone(), app.id.clone()));
+        q.cut_right(6.0);
+    }
+    if !app.windows.is_empty() {
+        let b = q.cut_right(70.0).center(70.0, 28.0);
+        ui.button(b, None, tr("Close"), Kind::Normal, Act::CloseWindows(app.windows.clone())).label = format!("{} {name}", tr("Close"));
+        q.cut_right(8.0);
+    }
+    let n = app.windows.len();
+    if n > 1 {
+        let what = plural(n as u64, "window", "windows", ["okno", "okna", "okien"]);
+        let w = ui.p.measure(&what, 12.0, 400) + 4.0;
+        ui.right(&what, q.cut_right(w), 12.0, 400, c.dim);
+        q.cut_right(6.0);
+    }
+    ui.text(&name, q, 13.0, 500, c.text);
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Running) {
+        for (name, apps) in running_parts(st).iter().filter(|p| !p.1.is_empty()) {
+            ui.text(name, a.cut_top(SECTION), 12.5, 600, ui.c.dim);
+            for app in apps {
+                running_app(ui, a.cut_top(APP).inset(0.0, 3.0), app);
+            }
+        }
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {

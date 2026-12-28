@@ -48,6 +48,8 @@ pub enum Msg {
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
+    /// An app somebody wanted to end, by its id, and whether it is gone.
+    Ended(String, bool),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
@@ -264,6 +266,18 @@ pub fn describe(link: &Link, exe: String) {
     thread("name", move || {
         let name = os::wins::describe(&exe);
         link.send(Msg::Name(exe, name));
+    });
+}
+/// End an app with all its helpers. Says so if some of `own` are still there after that.
+pub fn end(link: &Link, id: String, own: Vec<u32>, others: Vec<u32>) {
+    let link = link.clone();
+    thread("end", move || {
+        for pid in smooth_core::running::ends(&own, &others, &os::wins::processes(), &os::util::windows_dir()) {
+            os::wins::end_task(pid);
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        let ended = own.iter().all(|p| os::wins::over(*p, until.saturating_duration_since(Instant::now())));
+        link.send(Msg::Ended(id, ended));
     });
 }
 pub fn recent(link: &Link) {

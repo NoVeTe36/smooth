@@ -2,6 +2,7 @@
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
 use smooth_core::layout::land;
+use smooth_core::running::Process;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -13,7 +14,9 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
@@ -317,6 +320,56 @@ pub fn is_shell(pid: u32) -> bool {
 pub fn end_task(pid: u32) -> bool {
     !is_shell(pid) && end(pid)
 }
+/// Every process of this session.
+pub fn processes() -> Vec<Process> {
+    let mut out = vec![];
+    // SAFETY: the snapshot is valid until it is closed below, and `e` says how large it is.
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if pid > 4 && session(pid) == session(GetCurrentProcessId()) {
+                out.push(Process { pid, parent: e.th32ParentProcessID, exe: process_path(pid).unwrap_or_default(), started: started(pid) });
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+fn session(pid: u32) -> Option<u32> {
+    let mut s = 0;
+    // SAFETY: `s` outlives the call that fills it.
+    unsafe { ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) }
+}
+/// When a process started, or 0 if Windows does not tell.
+fn started(pid: u32) -> u64 {
+    let (mut at, mut b, mut c, mut d) = Default::default();
+    // SAFETY: the handle is closed once and not used after that; the times outlive the call that fills them.
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+        let _ = GetProcessTimes(p, &mut at, &mut b, &mut c, &mut d);
+        let _ = CloseHandle(p);
+    }
+    (at.dwHighDateTime as u64) << 32 | at.dwLowDateTime as u64
+}
+/// Whether a process has ended, or does so in that time.
+pub fn over(pid: u32, wait: Duration) -> bool {
+    // SAFETY: the handle is closed once and not used after that.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(p) => {
+                let r = WaitForSingleObject(p, wait.as_millis() as u32);
+                let _ = CloseHandle(p);
+                r == WAIT_OBJECT_0
+            }
+            // There is no such process, unlike one that is only out of reach.
+            Err(e) => e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
+}
 pub fn end(pid: u32) -> bool {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
@@ -550,6 +603,21 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_ended_process_is_over() {
+        let mut child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        let me = std::process::id();
+        let all = processes();
+        let of = |pid| all.iter().find(|p| p.pid == pid).unwrap();
+        assert_eq!(of(pid).parent, me);
+        assert!(of(pid).exe.to_lowercase().ends_with("\\ping.exe") && of(me).started > 0 && of(pid).started >= of(me).started);
+        assert!(!over(pid, Duration::ZERO));
+        assert!(end_task(pid) && over(pid, Duration::from_secs(5)));
+        child.wait().unwrap();
+        drop(child);
+        assert!(!over(me, Duration::ZERO));
+    }
     #[test]
     fn a_program_windows_never_saw_as_a_game_is_not_listed() {
         assert!(!listed_game(""));
