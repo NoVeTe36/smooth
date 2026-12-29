@@ -24,9 +24,13 @@ pub struct Wifi {
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bluetooth {
+    /// What Windows calls the whole device, whichever part of it is asked.
+    pub id: String,
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    /// Plays or records, so Windows connects it when asked. Everything else connects by itself.
+    pub audio: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -45,7 +49,32 @@ pub struct Net {
     pub blocked: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
+    /// The network that is being joined.
+    pub joining: Option<String>,
     pub devices: Vec<Bluetooth>,
+    /// The device that is being connected (`true`) or let go.
+    pub linking: Option<(String, bool)>,
+    /// The device that did not do so last time.
+    pub unlinked: Option<String>,
+    /// How many requests of somebody are in here. News that knows of fewer is out of date.
+    pub asked: u64,
+}
+impl Net {
+    /// Show what was asked for before Windows has answered.
+    pub fn expect(&mut self, c: &Cmd) {
+        match c {
+            Cmd::WifiPower(on) => (self.wifi, self.joining) = (Some(*on), None),
+            Cmd::BluetoothPower(on) => (self.bluetooth, self.linking) = (Some(*on), None),
+            Cmd::Connect(ssid, _) => (self.joining, self.failed) = (Some(ssid.clone()), None),
+            Cmd::Disconnect => {
+                self.joining = None;
+                self.networks.iter_mut().for_each(|w| w.connected = false);
+            }
+            Cmd::Link(id, on) => (self.linking, self.unlinked) = (Some((id.clone(), *on)), None),
+            _ => return,
+        }
+        self.asked += 1;
+    }
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -61,6 +90,10 @@ pub enum Cmd {
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
     Disconnect,
+    /// Connect a Bluetooth device that plays or records, or let it go.
+    Link(String, bool),
+    /// See whether that has worked; so many looks are left.
+    Linked(String, bool, u8),
 }
 
 fn radio(kind: RadioKind) -> Option<Radio> {
@@ -286,15 +319,17 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
 
 fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
+    const CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
     let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
+        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), CONTAINER.clone()].into();
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
         Ok(all
             .into_iter()
             .filter_map(|d| {
                 let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                let id = d.Properties().ok()?.Lookup(CONTAINER).ok().and_then(|v| v.cast::<windows::Foundation::IReference<GUID>>().ok()?.Value().ok());
+                Some(Bluetooth { id: id.map(|g| format!("{g:?}")).unwrap_or_default(), name: d.Name().ok()?.to_string(), connected: on, ..Default::default() })
             })
             .collect())
     };
@@ -304,6 +339,10 @@ fn paired() -> Vec<Bluetooth> {
             Some(o) => o.connected |= d.connected,
             None => out.push(d),
         }
+    }
+    let audio = crate::audio::wireless();
+    for d in &mut out {
+        d.audio = !d.id.is_empty() && audio.iter().any(|a| a.0 == d.id);
     }
     // Battery levels hang on a driver-level device with a similar name.
     if out.iter().any(|d| d.connected) {
@@ -355,7 +394,8 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
-            let devices = matches!(cmd, Cmd::Devices);
+            let mut devices = matches!(cmd, Cmd::Devices);
+            net.expect(&cmd);
             match cmd {
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
@@ -366,35 +406,62 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::Connect(ssid, pw) => {
-                    net.failed = None;
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
-                        Some(forget_on_fail) => later(&own, 1500, Cmd::Check(ssid, 10, forget_on_fail)),
-                        None => net.failed = Some(ssid),
+                        Some(forget_on_fail) => later(&own, 500, Cmd::Check(ssid, 32, forget_on_fail)),
+                        None => (net.failed, net.joining) = (Some(ssid), None),
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
                 Cmd::Check(ssid, left, forget_on_fail) => {
+                    // Somebody may have chosen another one since.
+                    let still = net.joining.as_ref() == Some(&ssid);
                     if let Some(w) = Wlan::open() {
                         let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
                         if on {
+                            w.read(&mut net);
+                            net.joining.take_if(|_| still);
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1, forget_on_fail));
+                            later(&own, 500, Cmd::Check(ssid, left - 1, forget_on_fail));
                         } else {
                             // A wrong password must not stay, or nobody would be asked for the right one.
                             if forget_on_fail {
                                 w.forget(&ssid);
                             }
-                            net.failed = Some(ssid);
+                            if still {
+                                (net.failed, net.joining) = (Some(ssid), None);
+                            }
                             later(&own, 0, Cmd::Scan);
                         }
+                    } else if still {
+                        net.joining = None;
                     }
                 }
                 Cmd::Disconnect => unsafe {
                     if let Some(w) = Wlan::open() {
                         WlanDisconnect(w.handle, &w.interface, None);
                     }
+                    later(&own, 1000, Cmd::Scan);
                 },
+                Cmd::Link(id, on) => {
+                    let send = own.clone();
+                    // Some drivers only return when the device has answered.
+                    crate::util::thread("bluetooth", move || {
+                        let left = if crate::audio::link(&id, on) { 20 } else { 0 };
+                        let _ = send.send(Cmd::Linked(id, on, left));
+                    });
+                }
+                Cmd::Linked(id, on, left) if net.linking.as_ref() == Some(&(id.clone(), on)) => {
+                    net.devices = paired();
+                    devices = false;
+                    if net.devices.iter().any(|d| d.id == id && d.connected == on) {
+                        net.linking = None;
+                    } else if left > 0 {
+                        later(&own, 600, Cmd::Linked(id, on, left - 1));
+                    } else {
+                        (net.linking, net.unlinked) = (None, Some(id));
+                    }
+                }
                 _ => {}
             }
             status(&mut net);
@@ -460,6 +527,22 @@ mod tests {
         assert!(matches!(Scan::next(&rx, Some(Instant::now() + Duration::from_secs(4))), Some(Cmd::Disconnect)));
         let until = Instant::now();
         assert!(matches!(Scan::next(&rx, Some(until)), Some(Cmd::Scanned(t)) if t == until));
+    }
+    #[test]
+    fn a_click_shows_at_once_and_old_news_can_be_told_apart() {
+        let mut n = Net { failed: Some("a".into()), networks: vec![Wifi { ssid: "b".into(), connected: true, ..Default::default() }], ..Default::default() };
+        n.expect(&Cmd::Connect("a".into(), None));
+        assert_eq!((n.joining.as_deref(), &n.failed, n.asked), (Some("a"), &None, 1));
+        n.expect(&Cmd::Disconnect);
+        assert!(n.joining.is_none() && !n.networks[0].connected && n.asked == 2);
+        n.expect(&Cmd::Link("x".into(), true));
+        n.expect(&Cmd::BluetoothPower(false));
+        assert_eq!((n.linking.clone(), n.bluetooth, n.asked), (None, Some(false), 4));
+        // What Smooth asks by itself changes nothing.
+        let before = n.clone();
+        n.expect(&Cmd::Scan);
+        n.expect(&Cmd::Refresh);
+        assert_eq!(n, before);
     }
     #[test]
     fn open_profile() {

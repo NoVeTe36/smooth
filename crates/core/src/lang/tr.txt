@@ -559,3 +559,7 @@ In the tray = Sistem tepsisinde
 Closed = Kapatıldı
 No apps are open = Açık uygulama yok
 What you start shows up here = Başlattıklarınız burada görünür
+Connecting… = Bağlanıyor…
+Disconnect = Bağlantıyı kes
+Disconnecting… = Bağlantı kesiliyor…
+Control Panel = Denetim Masası

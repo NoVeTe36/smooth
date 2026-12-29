@@ -556,3 +556,7 @@ In the tray = Nell'area di notifica
 Closed = Chiusa
 No apps are open = Nessuna app aperta
 What you start shows up here = Ciò che avvii apparirà qui
+Connecting… = Connessione…
+Disconnect = Disconnetti
+Disconnecting… = Disconnessione…
+Control Panel = Pannello di controllo

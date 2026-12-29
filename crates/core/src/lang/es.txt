@@ -559,3 +559,7 @@ In the tray = En la bandeja
 Closed = Cerrada
 No apps are open = No hay aplicaciones abiertas
 What you start shows up here = Lo que inicies aparecerá aquí
+Connecting… = Conectando…
+Disconnect = Desconectar
+Disconnecting… = Desconectando…
+Control Panel = Panel de control

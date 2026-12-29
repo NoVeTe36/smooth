@@ -556,3 +556,7 @@ In the tray = В трее
 Closed = Закрыто
 No apps are open = Нет открытых приложений
 What you start shows up here = Здесь появится то, что вы запустите
+Connecting… = Подключение…
+Disconnect = Отключить
+Disconnecting… = Отключение…
+Control Panel = Панель управления

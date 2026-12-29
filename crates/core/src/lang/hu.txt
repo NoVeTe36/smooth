@@ -557,3 +557,7 @@ In the tray = A tálcán
 Closed = Bezárva
 No apps are open = Nincs megnyitott alkalmazás
 What you start shows up here = Amit elindítasz, itt jelenik meg
+Connecting… = Csatlakozás…
+Disconnect = Leválasztás
+Disconnecting… = Leválasztás…
+Control Panel = Vezérlőpult

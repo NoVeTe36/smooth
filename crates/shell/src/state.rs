@@ -212,6 +212,10 @@ pub enum Act {
     Wifi(bool),
     RefreshWifi,
     Bluetooth(bool),
+    /// Connect a Bluetooth device, or let it go.
+    Link(String, bool),
+    /// Something of the Control Panel.
+    Panel(String),
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -384,6 +388,8 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    /// Pages and tasks of the Control Panel: how Windows finds them, and their names.
+    pub panels: Vec<(String, String)>,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -461,6 +467,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             running: vec![],
+            panels: vec![],
             agents: None,
             tasks: vec![],
             order: vec![],

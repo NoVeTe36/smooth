@@ -35,6 +35,17 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
     any.then_some(total - (low.len() as i32) / 4)
 }
 
+/// For the many tasks of the Control Panel, whose names are whole sentences: only words that begin like
+/// this count, and the sooner the better.
+pub fn task_score(query: &str, name: &str) -> Option<i32> {
+    let words = query.split_whitespace().count() as i32;
+    let s = score(query, name).filter(|s| *s >= 450 * words)?;
+    let fold_all = |s: &str| s.chars().map(fold).collect::<String>();
+    let first = fold_all(query.split_whitespace().next()?);
+    let at = fold_all(name).find(&first).map_or(60, |i| i.min(60)) as i32;
+    Some(s - 60 - at)
+}
+
 fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<i32> {
     let n = q.len();
     if n > low.len() {

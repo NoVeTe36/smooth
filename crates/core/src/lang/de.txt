@@ -557,3 +557,7 @@ In the tray = Im Infobereich
 Closed = Geschlossen
 No apps are open = Keine Apps geöffnet
 What you start shows up here = Gestartete Apps erscheinen hier
+Connecting… = Wird verbunden…
+Disconnect = Trennen
+Disconnecting… = Wird getrennt…
+Control Panel = Systemsteuerung

@@ -557,3 +557,7 @@ In the tray = V oznamovací oblasti
 Closed = Zavřeno
 No apps are open = Nejsou otevřené žádné aplikace
 What you start shows up here = Tady se objeví, co spustíte
+Connecting… = Připojování…
+Disconnect = Odpojit
+Disconnecting… = Odpojování…
+Control Panel = Ovládací panely

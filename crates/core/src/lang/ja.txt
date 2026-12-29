@@ -559,3 +559,7 @@ In the tray = トレイ内
 Closed = 終了済み
 No apps are open = 開いているアプリはありません
 What you start shows up here = 起動したアプリがここに表示されます
+Connecting… = 接続中…
+Disconnect = 切断
+Disconnecting… = 切断中…
+Control Panel = コントロール パネル

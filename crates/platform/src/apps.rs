@@ -16,7 +16,7 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -218,6 +218,64 @@ fn item(id: &str) -> Result<IShellItem> {
         let p = if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") };
         SHCreateItemFromParsingName(&HSTRING::from(p), None)
     }
+}
+
+/// The folders of the Control Panel: its pages, and the tasks on them.
+const PAGES: &str = r"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\0";
+const TASKS: &str = "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}";
+/// Go through a folder until `f` has found what it looks for.
+fn look<T>(folder: &str, mut f: impl FnMut(&IShellItem) -> Option<T>) -> Result<Option<T>> {
+    // SAFETY: plain COM calls on objects this function owns.
+    unsafe {
+        let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder), None)?;
+        let list: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut one = [None];
+            if list.Next(&mut one, None).is_err() {
+                return Ok(None);
+            }
+            let Some(i) = one[0].take() else { return Ok(None) };
+            if let Some(t) = f(&i) {
+                return Ok(Some(t));
+            }
+        }
+    }
+}
+fn panel_id(i: &IShellItem) -> Option<String> {
+    // SAFETY: `take` frees the string.
+    unsafe { i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).map(take).ok() }
+}
+/// What the Control Panel has, page by page and task by task: how Windows calls it, and its name.
+pub fn panels() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = vec![];
+    for folder in [PAGES, TASKS] {
+        let _ = look(folder, |i| {
+            // SAFETY: `take` frees the string.
+            let name = unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY).map(take) };
+            v.extend(panel_id(i).zip(name.ok()));
+            None::<()>
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|p| !p.1.is_empty() && seen.insert(p.1.to_lowercase()));
+    v
+}
+/// Open something from `panels`. Windows does not find a task by its name, so this looks for it once more.
+pub fn open_panel(id: &str) -> bool {
+    let found = [PAGES, TASKS].iter().find_map(|f| look(f, |i| (panel_id(i)? == id).then(|| i.clone())).ok()?);
+    // SAFETY: the list of ids is freed once, after the call that reads it.
+    unsafe {
+        let Some(list) = found.and_then(|i| SHGetIDListFromObject(&i).ok()) else { return false };
+        let mut e =
+            SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI, lpIDList: list.cast(), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+        let ok = ShellExecuteExW(&mut e).is_ok();
+        CoTaskMemFree(Some(list.cast()));
+        ok
+    }
+}
+/// Whether something from `panels` is a task, which has no icon of its own.
+pub fn is_task(id: &str) -> bool {
+    id.contains(&TASKS[8..])
 }
 
 /// The program behind a shortcut, and the arguments it is started with.
@@ -558,6 +616,16 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `cargo test -p smooth-platform on_this_computer -- --ignored --nocapture`
+    #[test]
+    #[ignore = "depends on the computer"]
+    fn control_panel_on_this_computer() {
+        // SAFETY: balanced by the end of the thread of this test.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let v = panels();
+        assert!(v.len() > 50, "{}", v.len());
+        assert!(v.iter().any(|p| is_task(&p.0)) && v.iter().any(|p| !is_task(&p.0)));
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

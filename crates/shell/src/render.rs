@@ -601,7 +601,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { id: n.into(), name: n.into(), connected, battery, audio: n != "Keyboard" };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -610,10 +610,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         wifi: Some(true),
         scanning: false,
         bluetooth: Some(true),
-        networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
+        networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Attic", 55, true, true, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
-        devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
+        joining: Some("Attic".into()),
+        devices: vec![bt("Headphones", true, Some(80)), bt("Desk speakers", false, None), bt("Keyboard", false, None)],
+        linking: Some(("Desk speakers".into(), true)),
+        ..Default::default()
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });

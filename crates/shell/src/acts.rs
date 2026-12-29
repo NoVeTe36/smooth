@@ -32,6 +32,12 @@ impl App {
             self.say(tr("Show desktop"), tr("That did not work"));
         }
     }
+    /// Ask for a change of the network, and show it before Windows has made it.
+    fn net(&mut self, c: net::Cmd) {
+        self.st.net.expect(&c);
+        let _ = self.to.net.send(c);
+        self.dirty |= topic::NET;
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
@@ -281,18 +287,17 @@ impl App {
             }
 
             Act::Wifi(on) => {
-                self.st.net.wifi = Some(on);
-                let _ = self.to.net.send(net::Cmd::WifiPower(on));
+                self.net(net::Cmd::WifiPower(on));
                 if on {
                     self.after(Tick::Rescan, 0);
                 }
-                self.dirty |= topic::NET;
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::Bluetooth(on) => {
-                self.st.net.bluetooth = Some(on);
-                let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
-                self.dirty |= topic::NET;
+                self.net(net::Cmd::BluetoothPower(on));
+                if on {
+                    self.after(Tick::Rescan, 0);
+                }
             }
             Act::Connect(ssid, ask) => {
                 if ask {
@@ -302,11 +307,19 @@ impl App {
                     self.dirty |= topic::VIEW;
                 } else {
                     self.st.wifi_ask = None;
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
+                    self.net(net::Cmd::Connect(ssid, None));
                 }
             }
             Act::Disconnect => {
-                let _ = self.to.net.send(net::Cmd::Disconnect);
+                self.net(net::Cmd::Disconnect);
+            }
+            Act::Link(id, on) => self.net(net::Cmd::Link(id, on)),
+            Act::Panel(id) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    smooth_platform::apps::open_panel(&id);
+                });
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
@@ -573,7 +586,7 @@ impl App {
             }
             Field::WifiPassword => {
                 if let Some(ssid) = self.st.wifi_ask.take() {
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
+                    self.net(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
                 }
                 clear(self);
                 self.set_field(None);

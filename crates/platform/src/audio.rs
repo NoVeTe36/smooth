@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPKEY_Device_FriendlyName};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
 use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -141,6 +143,44 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
         }
         Ok(out)
     }
+}
+
+/// The Bluetooth drivers behind outputs and microphones, connected or not, with the device each belongs to.
+pub fn wireless() -> Vec<(String, IKsControl)> {
+    let read = || -> Result<Vec<(String, IKsControl)>> {
+        let mut out = vec![];
+        // SAFETY: plain COM calls on objects this function owns; every string Windows allocates goes through `take`, which frees it.
+        unsafe {
+            let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let all = e.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+            for d in (0..all.GetCount()?).filter_map(|i| all.Item(i).ok()) {
+                let one = || -> Result<(String, IKsControl)> {
+                    let driver = take(d.Activate::<IDeviceTopology>(CLSCTX_ALL, None)?.GetConnector(0)?.GetDeviceIdConnectedTo()?);
+                    if !driver.to_lowercase().starts_with(r"{2}.\\?\bth") {
+                        return Err(Error::empty());
+                    }
+                    let key = PROPERTYKEY { fmtid: DEVPKEY_Device_ContainerId.fmtid, pid: DEVPKEY_Device_ContainerId.pid };
+                    let device = PropVariantToGUID(&d.OpenPropertyStore(STGM_READ)?.GetValue(&key)?)?;
+                    Ok((format!("{device:?}"), e.GetDevice(&HSTRING::from(driver))?.Activate(CLSCTX_ALL, None)?))
+                };
+                out.extend(one());
+            }
+        }
+        Ok(out)
+    };
+    read().unwrap_or_default()
+}
+/// Connect a device from `wireless`, or let it go. `false` if no driver took the request; the rest takes a moment.
+pub fn link(device: &str, on: bool) -> bool {
+    let what = if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+    let ask = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: what.0 as u32, Flags: KSPROPERTY_TYPE_GET } } };
+    let mut any = false;
+    for (_, c) in wireless().iter().filter(|w| w.0 == device) {
+        let mut n = 0;
+        // SAFETY: `ask` and `n` outlive the call, and this property has no data.
+        any |= unsafe { c.KsProperty(&ask, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut n) }.is_ok();
+    }
+    any
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
@@ -541,6 +581,14 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "needs a paired Bluetooth headset or speaker"]
+    fn wireless_outputs_know_their_device() {
+        // SAFETY: balanced by the end of the thread of this test.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let v = wireless();
+        assert!(!v.is_empty() && v.iter().all(|w| w.0.len() == 36), "{:?}", v.iter().map(|w| &w.0).collect::<Vec<_>>());
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

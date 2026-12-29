@@ -32,6 +32,10 @@ const PAGES: &[(&str, &str, char)] = &[
     ("Taskbar", "ms-settings:taskbar", g::APPS),
     ("About this PC", "ms-settings:about", g::INFO),
 ];
+/// So many things of the Control Panel are listed at most, or they would hide everything else.
+const PANELS: usize = 3;
+const CONTROL: &str = "Microsoft.Windows.ControlPanel";
+const SETTINGS: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
@@ -147,6 +151,30 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
         }
     }
+    let mut panels: Vec<Hit> = st
+        .panels
+        .iter()
+        .filter_map(|(id, name)| {
+            Some(hit(
+                name,
+                tr("Control Panel"),
+                IconRef::App(if smooth_platform::apps::is_task(id) { CONTROL.into() } else { id.clone() }),
+                tr("Settings"),
+                Act::Panel(id.clone()),
+                search::task_score(q, name)?,
+            ))
+        })
+        .collect();
+    sort(&mut panels);
+    panels.truncate(PANELS);
+    // Whoever looks for a setting may also want to look around for it.
+    let around = [(CONTROL, !panels.is_empty()), (SETTINGS, v.iter().any(|h| h.sub == tr("Windows settings")))];
+    for (id, near) in around {
+        if near && st.app(id).is_some() && !v.iter().any(|h| matches!(&h.act, Act::Launch(l) if l == id)) {
+            v.push(app_hit(st, id, 50));
+        }
+    }
+    v.extend(panels);
     for w in &st.wins {
         if q.chars().count() >= 3 {
             if let Some(s) = search::score(q, &w.title).filter(|s| *s > 100) {
@@ -199,6 +227,32 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn the_control_panel_is_searched_too() {
+        let mut st = state();
+        for (id, name) in [("Microsoft.Windows.ControlPanel", "Control Panel"), (SETTINGS, "Settings"), ("vm", "Virtual Network Editor")] {
+            st.apps.push(smooth_platform::apps::App { id: id.into(), name: name.into(), ..Default::default() });
+        }
+        let names = [
+            "Network and Sharing Center",
+            "Connect to a network",
+            "Manage network passwords",
+            "View network status and tasks",
+            "View network connections",
+            "View network computers and devices",
+            "Set up a connection or network",
+            "Mouse",
+        ];
+        st.panels = names.iter().map(|n| (format!("::{n}"), n.to_string())).collect();
+        let found = |q: &str| results(&st, q).iter().map(|h| h.title.clone()).collect::<Vec<_>>();
+        let v = found("networ");
+        assert_eq!(v[..4], ["Network and internet", "Network and Sharing Center", "Virtual Network Editor", "View network connections"]);
+        assert!(["Settings", "Control Panel"].iter().all(|n| v.iter().filter(|t| t == n).count() == 1), "{v:?}");
+        assert_eq!(v.iter().filter(|t| names.contains(&t.as_str())).count(), PANELS);
+        // Letters from here and there are not enough, and an app stays first.
+        assert!(!found("notep").iter().any(|t| names.contains(&t.as_str()) || t == "Control Panel"));
+        assert_eq!(found("view conn")[0], "View network connections");
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

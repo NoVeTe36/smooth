@@ -7,7 +7,7 @@ use smooth_core::{rect, Rect};
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
 const TILE: f32 = 92.0;
-pub const ROWS: usize = 7;
+pub const ROWS: usize = 8;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;

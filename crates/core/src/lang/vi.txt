@@ -560,3 +560,7 @@ In the tray = Trong khay hệ thống
 Closed = Đã đóng
 No apps are open = Không có ứng dụng nào đang mở
 What you start shows up here = Những gì bạn mở sẽ hiện ở đây
+Connecting… = Đang kết nối…
+Disconnect = Ngắt kết nối
+Disconnecting… = Đang ngắt kết nối…
+Control Panel = Bảng điều khiển

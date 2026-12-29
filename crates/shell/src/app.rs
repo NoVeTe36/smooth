@@ -961,7 +961,7 @@ impl App {
                 }
             }
             Msg::Net(n) => {
-                if st.net != n {
+                if n.asked >= st.net.asked && st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
                 }
@@ -1047,6 +1047,13 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+            }
+            Msg::Panels(v) => {
+                if st.panels != v {
+                    st.panels = v;
+                    self.refresh_search();
+                    self.dirty |= topic::SEARCH;
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);

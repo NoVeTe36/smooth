@@ -559,3 +559,7 @@ In the tray = 在托盘中
 Closed = 已关闭
 No apps are open = 没有打开的应用
 What you start shows up here = 启动的应用会显示在这里
+Connecting… = 正在连接…
+Disconnect = 断开连接
+Disconnecting… = 正在断开…
+Control Panel = 控制面板

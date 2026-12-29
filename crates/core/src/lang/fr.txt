@@ -557,3 +557,7 @@ In the tray = Dans la zone de notification
 Closed = Fermée
 No apps are open = Aucune application ouverte
 What you start shows up here = Ce que vous lancez apparaît ici
+Connecting… = Connexion…
+Disconnect = Déconnecter
+Disconnecting… = Déconnexion…
+Control Panel = Panneau de configuration

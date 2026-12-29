@@ -556,3 +556,7 @@ In the tray = W zasobniku
 Closed = Zamknięta
 No apps are open = Nie ma otwartych aplikacji
 What you start shows up here = Tu pojawi się to, co uruchomisz
+Connecting… = Łączenie…
+Disconnect = Rozłącz
+Disconnecting… = Rozłączanie…
+Control Panel = Panel sterowania

@@ -559,3 +559,7 @@ In the tray = 在系統匣中
 Closed = 已關閉
 No apps are open = 沒有開啟的應用程式
 What you start shows up here = 你啟動的應用程式會顯示在這裡
+Connecting… = 正在連線…
+Disconnect = 中斷連線
+Disconnecting… = 正在中斷連線…
+Control Panel = 控制台

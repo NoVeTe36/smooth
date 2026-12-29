@@ -362,6 +362,28 @@ fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     ui.spot(r, label, 12.0, act).role = Role::Radio(on);
 }
 
+/// The ground of a network or a device: what is in use stands out, and so does what was just clicked.
+fn row(ui: &mut Ui, r: Rect, name: &str, on: bool, busy: bool, act: Act) -> Rect {
+    if on || busy {
+        ui.p.fill(r, 12.0, if busy { ui.c.accent.alpha(0.22) } else { ui.c.card });
+    }
+    ui.spot(r, name, 12.0, act).role = Role::Radio(on);
+    r.inset(12.0, 0.0)
+}
+fn leave(ui: &mut Ui, r: &mut Rect, name: &str, act: Act) {
+    let label = tr("Disconnect");
+    let w = (ui.p.measure(label, 13.0, 600) + 28.0).ceil();
+    ui.button(r.cut_right(w).center(w, 28.0), None, label, Kind::Normal, act).label = format!("{label}: {name}");
+    r.cut_right(8.0);
+}
+/// A name with how things stand below it.
+fn named(ui: &mut Ui, r: Rect, name: &str, strong: bool, how: Option<(&str, smooth_core::color::Color)>) {
+    let weight = if strong { 600 } else { 400 };
+    let Some((how, colour)) = how else { return ui.text(name, r, 13.0, weight, ui.c.text) };
+    ui.text(name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, weight, ui.c.text);
+    ui.text(how, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, colour);
+}
+
 pub fn body(ui: &mut Ui, q: Quick) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
@@ -385,22 +407,26 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for w in &st.net.networks {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
                 let ask = w.secure && !w.known;
-                ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
-                let mut r = r.inset(12.0, 0.0);
+                let joining = !w.connected && st.net.joining.as_deref() == Some(&w.ssid);
+                let failed = !w.connected && st.net.failed.as_deref() == Some(&w.ssid);
+                // A second click on the network in use must not end the connection; that has a button of its own.
+                let act = if w.connected || joining { Act::None } else { Act::Connect(w.ssid.clone(), ask) };
+                let mut r = row(ui, r, &w.ssid, w.connected, joining, act);
+                if w.connected {
+                    leave(ui, &mut r, &w.ssid, Act::Disconnect);
+                }
                 ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
                 }
-                if w.connected {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
-                } else if st.net.failed.as_deref() == Some(&w.ssid) {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
-                    ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
-                } else {
-                    ui.text(&w.ssid, r, 13.0, 400, c.text);
-                }
+                let how = match () {
+                    _ if w.connected => Some((tr("Connected"), c.dim)),
+                    _ if joining => Some((tr("Connecting…"), c.accent)),
+                    _ if failed => Some((tr("Could not connect"), c.warn)),
+                    _ => None,
+                };
+                named(ui, r, &w.ssid, w.connected || joining, how);
                 if st.wifi_ask.as_deref() == Some(&w.ssid) {
                     let mut f = a.cut_top(46.0).inset(0.0, 4.0);
                     ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
@@ -411,14 +437,31 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Bluetooth => {
             for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
+                let r = a.cut_top(48.0).inset(0.0, 2.0);
+                let linking = st.net.linking.as_ref().filter(|l| l.0 == d.id).map(|l| l.1);
+                // Windows has a page for what connects by itself, such as a mouse.
+                let act = match (d.audio, d.connected || linking.is_some()) {
+                    (true, true) => Act::None,
+                    (true, false) => Act::Link(d.id.clone(), true),
+                    (false, _) => Act::Url("ms-settings:bluetooth".into()),
+                };
+                let mut r = row(ui, r, &d.name, d.connected, linking.is_some(), act);
+                if d.audio && d.connected && linking.is_none() {
+                    leave(ui, &mut r, &d.name, Act::Link(d.id.clone(), false));
+                }
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
                 if let Some(b) = d.battery {
                     ui.right(&smooth_core::i18n::percent(b), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
-                ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                let how = match linking {
+                    Some(true) => (tr("Connecting…"), c.accent),
+                    Some(false) => (tr("Disconnecting…"), c.accent),
+                    None if st.net.unlinked.as_ref() == Some(&d.id) && !d.id.is_empty() => (if d.connected { tr("That did not work") } else { tr("Could not connect") }, c.warn),
+                    None if d.connected => (tr("Connected"), c.dim),
+                    None => (tr("Paired"), c.dim),
+                };
+                named(ui, r, &d.name, true, Some(how));
             }
         }
         Quick::Sound => {

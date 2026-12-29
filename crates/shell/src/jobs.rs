@@ -28,6 +28,8 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    /// What the Control Panel has: how Windows finds it, and its name.
+    Panels(Vec<(String, String)>),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
@@ -249,6 +251,7 @@ pub fn apps(link: &Link) {
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));
+            link.send(Msg::Panels(os::apps::panels()));
         }
     });
 }
