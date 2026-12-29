@@ -179,6 +179,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Move what is playing by so many seconds.
+    Skip(f64),
     Timer(i64),
     Focus,
     TimerPause,

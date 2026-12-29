@@ -115,10 +115,29 @@ fn status(n: &mut Net) {
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
 }
 
+#[derive(Clone)]
 struct Entry {
     wifi: Wifi,
     auth: DOT11_AUTH_ALGORITHM,
     cipher: DOT11_CIPHER_ALGORITHM,
+}
+/// Networks heard of lately. Right after joining one, Windows often lists nothing else.
+#[derive(Default)]
+struct Seen(Vec<(Entry, Instant)>);
+impl Seen {
+    const LONG: Duration = Duration::from_secs(30);
+    /// The networks to show now that Windows lists these, and whether some are only remembered.
+    fn add(&mut self, listed: Vec<Entry>, now: Instant) -> (Vec<Wifi>, bool) {
+        self.0.retain(|(e, at)| now.duration_since(*at) < Self::LONG && !listed.iter().any(|l| l.wifi.ssid == e.wifi.ssid));
+        self.0.iter_mut().for_each(|(e, _)| e.wifi.connected = false);
+        let missing = !self.0.is_empty();
+        self.0.extend(listed.into_iter().map(|e| (e, now)));
+        self.0.sort_by_key(|(e, _)| order(&e.wifi));
+        (self.0.iter().map(|(e, _)| e.wifi.clone()).collect(), missing)
+    }
+}
+fn order(w: &Wifi) -> (bool, bool, std::cmp::Reverse<u32>) {
+    (!w.connected, !w.known, std::cmp::Reverse(w.signal))
 }
 struct Wlan {
     handle: HANDLE,
@@ -191,24 +210,31 @@ impl Wlan {
                 }
             }
             WlanFreeMemory(l as _);
-            out.sort_by_key(|e| (!e.wifi.connected, !e.wifi.known, std::cmp::Reverse(e.wifi.signal)));
             Ok(out)
         }
     }
-    fn read(&self, net: &mut Net) {
-        match self.list() {
-            Ok(l) => (net.networks, net.blocked) = (l, false),
-            Err(e) => net.blocked = e == ERROR_ACCESS_DENIED.0,
+    /// Whether Windows left out networks that were there a moment ago.
+    fn read(&self, net: &mut Net, seen: &mut Seen) -> bool {
+        match self.entries() {
+            Ok(l) => {
+                let (all, missing) = seen.add(l, Instant::now());
+                (net.networks, net.blocked) = (all, false);
+                missing
+            }
+            Err(e) => {
+                net.blocked = e == ERROR_ACCESS_DENIED.0;
+                false
+            }
         }
     }
     fn list(&self) -> std::result::Result<Vec<Wifi>, u32> {
         self.entries().map(|v| v.into_iter().map(|e| e.wifi).collect())
     }
     /// `Some(forget_on_fail)` when a connection attempt started.
-    fn connect(&self, ssid: &str, password: Option<&str>) -> Option<bool> {
+    fn connect(&self, ssid: &str, password: Option<&str>, seen: &Seen) -> Option<bool> {
         let entries = self.entries().unwrap_or_default();
-        // Gone since the list was shown.
-        let e = entries.iter().find(|e| e.wifi.ssid == ssid)?;
+        // Gone since the list was shown, unless Windows only fails to mention it.
+        let e = entries.iter().chain(seen.0.iter().map(|(e, _)| e)).find(|e| e.wifi.ssid == ssid)?;
         let save = |xml: String, replace: bool| unsafe {
             let mut why = 0;
             WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why) == 0
@@ -390,23 +416,26 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         }
         let mut net = Net::default();
         let mut pending: Option<Scan> = None;
+        let mut seen = Seen::default();
+        let mut again: Option<Instant> = None;
         let mut last = None;
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
+            let mut missing = false;
             let mut devices = matches!(cmd, Cmd::Devices);
             net.expect(&cmd);
             match cmd {
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
                     if let Some(done) = pending.take_if(|s| s.notice.until == until) {
-                        done.wlan.read(&mut net);
+                        missing = done.wlan.read(&mut net, &mut seen);
                     }
                 }
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::Connect(ssid, pw) => {
-                    match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
+                    match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref(), &seen)) {
                         Some(forget_on_fail) => later(&own, 500, Cmd::Check(ssid, 32, forget_on_fail)),
                         None => (net.failed, net.joining) = (Some(ssid), None),
                     }
@@ -418,7 +447,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     if let Some(w) = Wlan::open() {
                         let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
                         if on {
-                            w.read(&mut net);
+                            w.read(&mut net, &mut seen);
                             net.joining.take_if(|_| still);
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
@@ -469,13 +498,21 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
             if net.wifi != Some(true) {
                 pending = None;
+                seen = Seen::default();
             } else if scan && pending.is_none() {
                 if let Some(w) = Wlan::open() {
-                    w.read(&mut net);
+                    let left_out = w.read(&mut net, &mut seen);
                     if !net.blocked {
                         pending = Scan::start(w, own.clone());
+                        // Windows may be too busy to scan just now.
+                        missing = left_out && pending.is_none();
                     }
                 }
+            }
+            // Ends by itself: what stays away is forgotten.
+            if missing && again.is_none_or(|t| t <= Instant::now()) {
+                again = Some(Instant::now() + Duration::from_secs(5));
+                later(&own, 5000, Cmd::Scan);
             }
             net.scanning = pending.is_some();
             if devices {
@@ -518,6 +555,21 @@ mod tests {
             notify(n.interface, code);
             assert!(matches!(rx.try_recv(), Ok(Cmd::Scanned(t)) if t == n.until));
         }
+    }
+
+    #[test]
+    fn networks_stay_for_a_while_when_windows_lists_only_the_one_just_joined() {
+        let e = |ssid: &str, connected| Entry { wifi: Wifi { ssid: ssid.into(), connected, ..Default::default() }, auth: DOT11_AUTH_ALGO_RSNA_PSK, cipher: DOT11_CIPHER_ALGO_CCMP };
+        let names = |v: &[Wifi]| v.iter().map(|w| (w.ssid.clone(), w.connected)).collect::<Vec<_>>();
+        let (mut seen, t) = (Seen::default(), Instant::now());
+        assert!(!seen.add(vec![e("a", true), e("b", false), e("c", false)], t).1);
+        let (v, missing) = seen.add(vec![e("b", true)], t + Duration::from_secs(2));
+        assert!(missing);
+        assert_eq!(v.len(), 3);
+        assert_eq!(names(&v)[0], ("b".to_string(), true));
+        assert!(v[1..].iter().all(|w| !w.connected));
+        let (v, missing) = seen.add(vec![e("b", true)], t + Duration::from_secs(31));
+        assert_eq!((names(&v), missing), (vec![("b".to_string(), true)], false));
     }
 
     #[test]

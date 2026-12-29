@@ -190,25 +190,33 @@ fn media(ui: &mut Ui, r: Rect) {
             s.glow = None;
             s.value = v;
         }
-        let w = 56.0;
+        let w = 44.0;
         ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
     use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    if t.can_seek {
+        for (dx, text, name, by) in [(-41.0, "−15", tr("Back 15 seconds"), -15.0), (41.0, "+15", tr("Forward 15 seconds"), 15.0)] {
+            let b = rect(keys.cx() + dx - 17.0, keys.cy() - 14.0, 34.0, 28.0);
+            ui.center(text, b, 12.0, 600, c.text);
+            ui.spot(b, name, 9.0, Act::Skip(by));
+        }
+    }
+    transport_keys(ui, keys, if t.can_seek { 80.0 } else { 48.0 }, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
 }
 
 pub(super) fn transport_keys(
     ui: &mut Ui,
     keys: Rect,
+    step: f32,
     playing: bool,
     prev: Option<smooth_platform::media::Cmd>,
     toggle: Option<smooth_platform::media::Cmd>,
     next: Option<smooth_platform::media::Cmd>,
 ) {
     let c = ui.c;
-    let m = keys.center(128.0, 32.0);
-    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
+    let m = keys.center(32.0, 32.0);
+    let [p, k, n] = [-step, 0.0, step].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
     if let Some(cmd) = prev {
         ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
     }

@@ -155,6 +155,14 @@ impl App {
                 self.after(Tick::Windows, 200);
             }
 
+            Act::Skip(by) => {
+                if let Some(t) = &mut self.st.track {
+                    // From here, so that several clicks add up before the player answers.
+                    (t.position, t.at) = ((t.now() + by).clamp(0.0, t.duration), Instant::now());
+                    let _ = self.to.media.send(media::Cmd::Seek(t.position));
+                    self.dirty |= topic::MEDIA;
+                }
+            }
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.

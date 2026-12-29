@@ -85,16 +85,22 @@ pub fn draw(ui: &mut Ui, i: Island) {
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
 
+/// So many disks fit on the bar. The rest are in the panel.
+const DISKS: usize = 4;
+
 /// What an island says, in words.
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
-        Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
-            DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
-            DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
-        }),
+        Island::Disk => {
+            let say = |d: &smooth_platform::stats::Disk| match st.cfg.bar.disk {
+                DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
+                DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
+            };
+            s.disks.iter().map(say).collect::<Vec<_>>().join(", ")
+        }
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -349,20 +355,40 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
         }
         Island::Disk => {
-            let d = st.stats.disks.first().cloned().unwrap_or_default();
-            match st.cfg.bar.disk {
-                DiskShows::Free => {
-                    let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
-                    gauge(f, v, g::DISK);
-                    f.gap(8.0);
-                    f.text(&bytes(d.free), 13.0, 600, c.text);
-                    f.gap(5.0);
-                    f.text(tr("free"), 12.5, 400, c.dim);
+            let all = &st.stats.disks;
+            if all.len() > 1 {
+                for (n, d) in all.iter().take(DISKS).enumerate() {
+                    f.gap(if n > 0 { 12.0 } else { 0.0 });
+                    let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
+                    let free = st.cfg.bar.disk == DiskShows::Free;
+                    let v = if free { used } else { d.busy };
+                    f.add(24.0, |ui, r| {
+                        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
+                        ui.center(&d.letter.to_string(), r, 11.0, 600, c.text);
+                    });
+                    f.gap(6.0);
+                    if free {
+                        f.text(&bytes(d.free), 13.0, 600, c.text);
+                    } else {
+                        f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    }
                 }
-                DiskShows::Activity => {
-                    gauge(f, d.busy, g::DISK);
-                    f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+            } else {
+                let d = all.first().cloned().unwrap_or_default();
+                match st.cfg.bar.disk {
+                    DiskShows::Free => {
+                        let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
+                        gauge(f, v, g::DISK);
+                        f.gap(8.0);
+                        f.text(&bytes(d.free), 13.0, 600, c.text);
+                        f.gap(5.0);
+                        f.text(tr("free"), 12.5, 400, c.dim);
+                    }
+                    DiskShows::Activity => {
+                        gauge(f, d.busy, g::DISK);
+                        f.gap(8.0);
+                        f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    }
                 }
             }
         }
