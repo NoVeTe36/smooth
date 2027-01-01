@@ -12,7 +12,7 @@ impl App {
     /// Look at the windows and the icons in the notification area once more. Costs nothing while nobody shows the list.
     pub fn running(&mut self) {
         let open = self.panel() == Some(&What::Widget(Island::Running));
-        if !open && !self.st.cfg.bar.order.contains(&Island::Running) {
+        if !open && !self.st.cfg.bar.zone(Island::Running).is_some() {
             return;
         }
         let st = &mut self.st;
