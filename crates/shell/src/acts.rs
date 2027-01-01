@@ -67,11 +67,11 @@ fn brings_nothing(a: &Act) -> bool {
 }
 
 impl App {
-    /// Join a network, and show at once that this is under way.
-    fn join(&mut self, ssid: String, password: Option<String>) {
-        (self.st.net.joining, self.st.net.failed) = (Some(ssid.clone()), None);
+    /// Ask for a change of the network, and show it before Windows has made it.
+    fn net(&mut self, c: net::Cmd) {
+        self.st.net.expect(&c);
         self.dirty |= topic::NET;
-        let _ = self.to.net.send(net::Cmd::Connect(ssid, password));
+        let _ = self.to.net.send(c);
     }
     /// Switch something of the network on or off. Answers from before that do not count.
     fn switch(&mut self, c: net::Cmd) {
@@ -578,7 +578,7 @@ impl App {
                 self.dirty |= topic::NET;
             }
             Act::Device(id, connect) => {
-                let _ = self.to.net.send(net::Cmd::Ask(id, connect));
+                self.net(net::Cmd::Ask(id, connect));
             }
             Act::Connect(ssid, ask) => {
                 (self.st.wifi_open, self.st.wifi_forget, self.st.wifi_show) = (None, None, false);
@@ -589,7 +589,7 @@ impl App {
                     self.dirty |= topic::VIEW;
                 } else {
                     self.st.wifi_ask = None;
-                    self.join(ssid, None);
+                    self.net(net::Cmd::Connect(ssid, None));
                 }
             }
             Act::Network(ssid) => {
@@ -602,7 +602,7 @@ impl App {
             Act::Disconnect => {
                 self.st.wifi_open = None;
                 self.dirty |= topic::VIEW;
-                let _ = self.to.net.send(net::Cmd::Disconnect);
+                self.net(net::Cmd::Disconnect);
             }
             Act::Panel(id) => {
                 self.expect();
@@ -1065,7 +1065,7 @@ impl App {
             }
             Field::WifiPassword => {
                 if let Some(ssid) = self.st.wifi_ask.take() {
-                    self.join(ssid, Some(self.st.draft(f).to_string()));
+                    self.net(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
                 }
                 clear(self);
                 self.st.wifi_show = false;

@@ -71,8 +71,23 @@ pub struct Net {
     pub asked: Vec<Asked>,
     /// How many times something was switched on or off here. What was read before the last of them is out of date.
     pub switched: u32,
+    /// How many requests to join, leave or connect something are in here. News that knows of fewer is out of date.
+    pub requests: u32,
 }
 impl Net {
+    /// Show what was asked for before Windows has answered.
+    pub fn expect(&mut self, c: &Cmd) {
+        match c {
+            Cmd::Connect(ssid, _) => self.join(ssid),
+            Cmd::Disconnect => {
+                self.joining = None;
+                self.networks.iter_mut().for_each(|w| w.connected = false);
+            }
+            Cmd::Ask(device, connect) => self.ask(*device, *connect),
+            _ => return,
+        }
+        self.requests += 1;
+    }
     /// Leave the switches as they are shown, because this was read before one of them was used.
     pub fn keep_switches(&mut self, shown: &Net) {
         (self.wifi, self.bluetooth) = (shown.wifi, shown.bluetooth);
@@ -556,6 +571,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
             let mut scan = matches!(cmd, Cmd::Scan);
             let mut devices = matches!(cmd, Cmd::Devices);
             net.switched += matches!(cmd, Cmd::WifiPower(_) | Cmd::BluetoothPower(_) | Cmd::Airplane(_) | Cmd::Hotspot(_)) as u32;
+            net.expect(&cmd);
             match cmd {
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
@@ -599,7 +615,6 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                     devices = true;
                 }
                 Cmd::Ask(device, connect) => {
-                    net.ask(device, connect);
                     // The driver may keep us waiting for its answer.
                     post(net.clone());
                     let taken = headset::ask(device, connect);
@@ -625,10 +640,9 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Connect(ssid, pw) => {
-                    net.join(&ssid);
                     let n = attempts.begin(&ssid);
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref(), &seen)) {
-                        Some(forget_on_fail) => later(&own, 1500, Cmd::Check(ssid, 10, forget_on_fail, n)),
+                        Some(forget_on_fail) => later(&own, 500, Cmd::Check(ssid, 32, forget_on_fail, n)),
                         None => net.joined(&ssid, false),
                     }
                     later(&own, 2500, Cmd::Scan);
@@ -639,7 +653,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                     if let Some(w) = Wlan::open() {
                         let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
                         if !on && left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1, forget_on_fail, n));
+                            later(&own, 500, Cmd::Check(ssid, left - 1, forget_on_fail, n));
                         } else {
                             // A wrong password must not stay, or nobody would be asked for the right one.
                             if !on && forget_on_fail {
@@ -876,6 +890,21 @@ mod tests {
         }
         n.ask(a.container, false);
         assert!(n.asked(&a).is_some_and(|x| !x.connect && !x.failed) && n.asked.len() == 1);
+    }
+    #[test]
+    fn a_click_shows_at_once_and_old_news_can_be_told_apart() {
+        let mut n = Net { failed: Some("a".into()), networks: vec![Wifi { ssid: "b".into(), connected: true, ..Default::default() }], ..Default::default() };
+        n.expect(&Cmd::Connect("a".into(), None));
+        assert_eq!((n.joining.as_deref(), &n.failed, n.requests), (Some("a"), &None, 1));
+        n.expect(&Cmd::Disconnect);
+        assert!(n.joining.is_none() && !n.networks[0].connected && n.requests == 2);
+        n.expect(&Cmd::Ask(7, true));
+        assert!(n.asked.iter().any(|a| a.device == 7 && a.connect && !a.failed) && n.requests == 3);
+        // What Smooth asks by itself changes nothing.
+        let before = n.clone();
+        n.expect(&Cmd::Scan);
+        n.expect(&Cmd::Refresh);
+        assert_eq!(n, before);
     }
     #[test]
     fn a_late_answer_does_not_end_joining_another_network() {

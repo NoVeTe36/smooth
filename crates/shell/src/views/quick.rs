@@ -117,6 +117,7 @@ fn one_click_does_not_cut_the_connection() {
     let net = |ssid: &str, connected| Wifi { ssid: ssid.into(), secure: true, known: connected, connected, ..Default::default() };
     let (home, other) = (net("home", true), net("other", false));
     assert!(matches!(click(&st, &home), Some(Act::Network(s)) if s == "home"));
+    assert!(click(&st, &Wifi { known: false, ..home.clone() }).is_none(), "nothing in the row but its button ends the connection");
     assert!(matches!(click(&st, &other), Some(Act::Connect(s, true)) if s == "other"));
     st.wifi_open = Some("home".into());
     assert!(opened(&st, &home) && !opened(&st, &other));
@@ -612,19 +613,19 @@ fn device(st: &State, d: &Bluetooth) -> Option<Act> {
     }
 }
 
-/// Whether there are buttons under a network: when the one in use was clicked, and when a saved one could not be joined.
+/// Whether a saved network can be forgotten just now: when the one in use was clicked, and when it could not be joined.
 /// Its password may have changed, and Windows asks for the new one only after the old one is forgotten.
 fn opened(st: &State, w: &Wifi) -> bool {
     let is = |n: &Option<String>| n.as_deref() == Some(&w.ssid);
-    !is(&st.net.joining) && if w.connected { is(&st.wifi_open) } else { w.known && is(&st.net.failed) }
+    w.known && !is(&st.net.joining) && is(if w.connected { &st.wifi_open } else { &st.net.failed })
 }
 
-/// What a click on a network does. The one in use is not given up before somebody has seen what the button says,
-/// and one that is being joined is left alone.
+/// What a click on a network does. It never ends the connection, that has a button of its own, and a network
+/// that is being joined is left alone.
 fn click(st: &State, w: &Wifi) -> Option<Act> {
     match () {
         _ if st.net.joining.as_deref() == Some(&w.ssid) => None,
-        _ if w.connected => Some(Act::Network(w.ssid.clone())),
+        _ if w.connected => w.known.then(|| Act::Network(w.ssid.clone())),
         _ => Some(Act::Connect(w.ssid.clone(), w.secure && !w.known)),
     }
 }
@@ -731,12 +732,12 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Wifi => {
             for w in &st.net.networks {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
-                let act = click(st, w);
-                let joining = act.is_none();
-                if let Some(act) = act {
-                    ui.spot(r, &w.ssid, 12.0, act).role = Role::Radio(w.connected);
-                }
+                let joining = !w.connected && st.net.joining.as_deref() == Some(&w.ssid);
+                row(ui, r, &w.ssid, w.connected, joining, click(st, w));
                 let mut r = r.inset(12.0, 0.0);
+                if w.connected {
+                    leave(ui, &mut r, &w.ssid, Act::Disconnect);
+                }
                 ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
@@ -744,7 +745,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 }
                 if joining {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connecting…"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                    ui.text(tr("Connecting…"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.accent);
                 } else if w.connected {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
                     ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
@@ -764,14 +765,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                         f.cut_left(12.0);
                         ui.text(tr("Forget this network?"), f, 13.0, 400, c.text);
                     } else {
-                        if w.connected {
-                            let half = if w.known { (f.w - 8.0) / 2.0 } else { f.w };
-                            ui.button(f.cut_left(half), None, tr("Disconnect"), Kind::Normal, Act::Disconnect);
-                            f.cut_left(8.0);
-                        }
-                        if w.known {
-                            ui.button(f, None, tr("Forget"), Kind::Normal, Act::AskForget(Some(w.ssid.clone())));
-                        }
+                        ui.button(f, None, tr("Forget"), Kind::Normal, Act::AskForget(Some(w.ssid.clone())));
                     }
                 }
                 if st.wifi_ask.as_deref() == Some(&w.ssid) {
@@ -789,7 +783,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for d in &st.net.devices {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
                 let (sub, col) = match st.net.asked(d) {
-                    Some(a) if !a.failed => (under_way(a.connect), c.dim),
+                    Some(a) if !a.failed => (under_way(a.connect), c.accent),
                     Some(a) => (if a.connect { tr("Could not connect") } else { tr("That did not work") }, c.warn),
                     None => (if d.connected { tr("Connected") } else { tr("Paired") }, c.dim),
                 };
@@ -837,6 +831,23 @@ fn part(ui: &mut Ui, r: Rect, title: &str, page: &str) {
     ui.text(title, r, 12.5, 600, ui.c.dim);
 }
 
+/// The ground of a network or a device: what is in use stands out, and so does what was just clicked.
+fn row<'a>(ui: &'a mut Ui, r: Rect, name: &str, on: bool, busy: bool, act: Option<Act>) -> &'a mut Spot {
+    if on || busy {
+        ui.p.fill(r, 12.0, if busy { ui.c.accent.alpha(0.22) } else { ui.c.card });
+    }
+    let s = ui.spot(r, name, 12.0, act.unwrap_or(Act::None));
+    s.role = Role::Radio(on);
+    s
+}
+/// The button that ends a connection. Nothing else in the row does.
+fn leave(ui: &mut Ui, r: &mut Rect, name: &str, act: Act) {
+    let label = tr("Disconnect");
+    let w = (ui.p.measure(label, 13.0, 600) + 28.0).ceil();
+    ui.button(r.cut_right(w).center(w, 28.0), None, label, Kind::Normal, act).label = pair(label, name);
+    r.cut_right(8.0);
+}
+
 fn under_way(connect: bool) -> &'static str {
     if connect {
         tr("Connecting…")
@@ -846,9 +857,18 @@ fn under_way(connect: bool) -> &'static str {
 }
 /// Something that can be connected, and how things stand. Without anything to do it is left alone.
 #[allow(clippy::too_many_arguments)]
-fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): (&str, smooth_core::color::Color), on: bool, battery: Option<u8>, act: Option<Act>) {
+fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): (&str, smooth_core::color::Color), on: bool, battery: Option<u8>, mut act: Option<Act>) {
     let c = ui.c;
+    // A click on the row may connect a device, but only its button lets it go.
+    let gone = act.take_if(|a| matches!(a, Act::Device(_, false)));
+    let busy = act.is_none() && gone.is_none();
+    let s = row(ui, r, name, on, busy, act.clone());
+    s.detail = sub.into();
+    s.alt = page(t);
     let mut q = r.inset(12.0, 0.0);
+    if let Some(gone) = gone {
+        leave(ui, &mut q, name, gone);
+    }
     ui.p.icon(glyph, q.cut_left(20.0), 15.0, if on { c.accent } else { c.dim });
     q.cut_left(12.0);
     match &act {
@@ -869,11 +889,6 @@ fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): 
     q.cut_right(8.0);
     ui.text(name, rect(q.x, q.y + 4.0, q.w, 20.0), 13.0, 600, c.text);
     ui.text(sub, rect(q.x, q.y + 22.0, q.w, 16.0), 11.5, 400, col);
-    if let Some(act) = act {
-        let s = ui.spot(r, name, 12.0, act);
-        s.detail = sub.into();
-        s.alt = page(t);
-    }
 }
 
 fn session_height(st: &State) -> f32 {

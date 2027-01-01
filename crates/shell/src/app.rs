@@ -1639,7 +1639,7 @@ impl App {
                 if n.switched != self.switched {
                     n.keep_switches(&st.net);
                 }
-                if st.net != n {
+                if n.requests == st.net.requests && st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
                 }
